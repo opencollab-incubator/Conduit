@@ -3,7 +3,9 @@ package org.geysermc.conduit;
 import org.geysermc.conduit.fixture.Farm;
 import org.geysermc.conduit.fixture.AnimalEvent;
 import org.geysermc.conduit.fixture.Palette;
+import org.geysermc.conduit.fixture.Tiles;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
@@ -18,6 +20,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VirtualMachineTest {
     @Conduit("org.geysermc.conduit.fixture.Color")
@@ -51,6 +54,31 @@ class VirtualMachineTest {
         public static void registerAnimal(String name, Supplier<String> sound) {
             CAPTURE.emit(name + "=" + sound.get());
         }
+    }
+
+    @Intercept("org.geysermc.conduit.fixture.TileRegistry")
+    public static class TileRegistry {
+        @Intercept.Capture
+        public static CaptureChannel<String> CAPTURE;
+
+        public static void register(String name) {
+            CAPTURE.emit(name);
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void unrollsLoopsThatRegisterAndWalksSearchesOnce(@TempDir Path directory) throws IOException {
+        Path jar = jar(directory.resolve("tiles.jar"), org.geysermc.conduit.fixture.TileRegistry.class, Tiles.class);
+
+        List<String> registered = new ArrayList<>();
+        VirtualMachine vm = VirtualMachineFactory.create(ConduitContext.load(jar)).await();
+        vm.intercept(TileRegistry.class);
+        vm.capture(TileRegistry.CAPTURE, registered::add);
+        vm.execute();
+
+        assertEquals(16 * 16 * 16, registered.stream().filter(name -> name != null && name.matches("tile_\\d+_\\d+_\\d+")).distinct().count(), () -> registered.size() + " registered");
+        assertTrue(registered.containsAll(List.of("edge_0", "edge_1", "edge_2", "edge_3")), () -> registered.stream().filter(name -> name == null || !name.startsWith("tile_")).toList().toString());
     }
 
     @Test

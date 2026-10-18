@@ -53,6 +53,12 @@ class RendererAccessorTest {
     }
 
     @Test
+    void everyArmOfAReturnedTernary() {
+        List<String> all = this.view("FakeTernaryRenderer", AllTextures.class).getTextureLocation();
+        assertEquals(List.of("mod:textures/entity/guard_steve.png", "mod:textures/entity/guard.png"), all);
+    }
+
+    @Test
     void everyValueOfAConstantMap() {
         List<String> all = this.view("FakeMapRenderer", AllTextures.class).getTextureLocation();
         assertEquals(List.of("mod:textures/entity/fox_red.png", "mod:textures/entity/fox_snow.png"), all);

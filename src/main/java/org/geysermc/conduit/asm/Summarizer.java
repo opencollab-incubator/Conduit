@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BinaryOperator;
+import java.util.function.Supplier;
 
 public final class Summarizer {
     private static final int INLINE_DEPTH = 8;
@@ -179,7 +180,7 @@ public final class Summarizer {
                     continue;
                 }
 
-                Value condition = condition(op, current);
+                Value condition = condition(op, current::pop);
                 Boolean known = truth(condition);
                 if (method.instructions.indexOf(jump.label) < method.instructions.indexOf(jump)) {
                     int taken = backJumps.merge(jump, 1, Integer::sum);
@@ -482,7 +483,19 @@ public final class Summarizer {
         }
 
         Value value = fields.get(name);
-        return value != null && !(value instanceof Value.Unknown) ? value : this.statics.staticField(owner, name);
+        if (value == null || value instanceof Value.Unknown) {
+            return this.statics.staticField(owner, name);
+        }
+
+        if (value instanceof Value.StaticCall || value instanceof Value.InstanceCall) {
+            for (Map.Entry<String, Value> other : fields.entrySet()) {
+                if (!other.getKey().equals(name) && value.equals(other.getValue())) {
+                    return new Value.Field(owner, name);
+                }
+            }
+        }
+
+        return value;
     }
 
     private Value length(Value array) {
@@ -696,23 +709,23 @@ public final class Summarizer {
         return result == null ? null : Value.literal(result);
     }
 
-    private static Value condition(int op, State s) {
+    static Value condition(int op, Supplier<Value> pop) {
         if (op == Opcodes.GOTO) {
             return TRUE;
         }
         if (op == Opcodes.IFNULL || op == Opcodes.IFNONNULL) {
-            return compare(op == Opcodes.IFNULL ? Operator.EQUAL : Operator.NOT_EQUAL, s.pop(), Value.literal(null));
+            return compare(op == Opcodes.IFNULL ? Operator.EQUAL : Operator.NOT_EQUAL, pop.get(), Value.literal(null));
         }
         if (op == Opcodes.IF_ACMPEQ || op == Opcodes.IF_ACMPNE) {
-            Value right = s.pop();
-            return compare(op == Opcodes.IF_ACMPEQ ? Operator.EQUAL : Operator.NOT_EQUAL, s.pop(), right);
+            Value right = pop.get();
+            return compare(op == Opcodes.IF_ACMPEQ ? Operator.EQUAL : Operator.NOT_EQUAL, pop.get(), right);
         }
         if (op >= Opcodes.IF_ICMPEQ) {
-            Value right = s.pop();
-            return compare(JUMPS[op - Opcodes.IF_ICMPEQ], s.pop(), right);
+            Value right = pop.get();
+            return compare(JUMPS[op - Opcodes.IF_ICMPEQ], pop.get(), right);
         }
 
-        return compare(JUMPS[op - Opcodes.IFEQ], s.pop(), ZERO);
+        return compare(JUMPS[op - Opcodes.IFEQ], pop.get(), ZERO);
     }
 
     private static Value compare(Operator operator, Value left, Value right) {
@@ -1045,6 +1058,11 @@ public final class Summarizer {
     private record Key(Value target, String field) {
         Value initial(String className) {
             return this.target == null ? new Value.Field(className, this.field) : new Value.InstanceField(this.target, className, this.field);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * (this.target == null ? 0 : this.target.getClass().hashCode()) + this.field.hashCode();
         }
     }
 

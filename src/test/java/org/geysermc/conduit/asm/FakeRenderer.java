@@ -63,3 +63,20 @@ class FakeStateRendererBase<T extends FakeEntity> {
 
 class FakeStateRenderer extends FakeStateRendererBase<FakeEntity> {
 }
+
+class FakeTernaryRenderer extends FakeRenderer {
+    private static final String GUARD = "mod:textures/entity/guard.png";
+    private static final String STEVE = "mod:textures/entity/guard_steve.png";
+    static boolean steve;
+
+    @Override
+    public String getTextureLocation(Object renderState) {
+        return steve ? STEVE : GUARD;
+    }
+}
+
+record FakeTexture(String namespace, String path) {
+    static FakeTexture guard(boolean steve) {
+        return new FakeTexture("mod", steve ? "guard_steve" : "guard");
+    }
+}

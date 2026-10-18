@@ -13,6 +13,8 @@ import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.InvokeDynamicInsnNode;
+import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TypeInsnNode;
@@ -1509,14 +1511,26 @@ public final class ConduitWrapper {
                 }
                 Deque<Value> stack = new ArrayDeque<>();
                 List<Value> returns = new ArrayList<>();
+                Deque<CallScanner.Branch> branches = new ArrayDeque<>();
 
                 for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
                     if (insn == stopAt) {
                         return stack.isEmpty() ? null : stack.peek();
                     }
 
+                    if (insn instanceof LabelNode label) {
+                        CallScanner.join(label, branches, stack);
+                        continue;
+                    }
+
                     int op = insn.getOpcode();
                     if (op < 0) {
+                        continue;
+                    }
+
+                    if (insn instanceof JumpInsnNode jump && op != Opcodes.GOTO && op != Opcodes.JSR && jumpsForward(method, jump)) {
+                        Value taken = Summarizer.condition(op, () -> CallScanner.safePop(stack));
+                        branches.push(new CallScanner.Branch(jump.label, stack.size(), taken));
                         continue;
                     }
 
@@ -1608,16 +1622,13 @@ public final class ConduitWrapper {
                         case Opcodes.ARETURN, Opcodes.IRETURN, Opcodes.LRETURN, Opcodes.FRETURN, Opcodes.DRETURN -> {
                             // Keep walking, since a branching method returns from several places.
                             if (!stack.isEmpty()) {
-                                Value returned = stack.pop();
-                                if (returned != null && !returns.contains(returned)) {
-                                    returns.add(returned);
-                                }
+                                addReturns(stack.pop(), returns);
                             }
                         }
 
                         case Opcodes.GOTO -> {
-                            // A switch or ternary jumps forward into a single return, so take each branch's value here.
-                            if (!stack.isEmpty() && jumpsForward(method, insn)) {
+                            // A switch jumps forward into a single return, so take each case's value here.
+                            if (!stack.isEmpty() && jumpsForward(method, insn) && !CallScanner.fallthrough((JumpInsnNode) insn, branches, stack)) {
                                 Value branch = stack.peek();
                                 if (branch != null && !returns.contains(branch)) {
                                     returns.add(branch);
@@ -1636,6 +1647,15 @@ public final class ConduitWrapper {
                 return returns.size() == 1 ? returns.get(0) : new Value.Multiple(List.copyOf(returns));
             } finally {
                 seen.remove(key);
+            }
+        }
+
+        private static void addReturns(Value returned, List<Value> returns) {
+            if (returned instanceof Value.Conditional(Value _, Value then, Value otherwise)) {
+                addReturns(otherwise, returns);
+                addReturns(then, returns);
+            } else if (returned != null && !returns.contains(returned)) {
+                returns.add(returned);
             }
         }
 

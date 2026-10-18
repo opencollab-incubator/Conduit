@@ -31,6 +31,7 @@ import java.util.Deque;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -53,8 +54,7 @@ public final class CallScanner {
     }
 
     private static final int FOLLOW_DEPTH = 4;
-    private static final int LOOP_DEPTH = 3;
-    private static final int LOOP_LIMIT = 512;
+    private static final int LOOP_BUDGET = 1 << 16;
     private static final String PARAMETER = "arg";
 
     private final ConduitClassLoader loader;
@@ -65,6 +65,7 @@ public final class CallScanner {
     private final Map<String, Value> fieldCache = new HashMap<>();
     private final Map<String, Map<String, Value>> initializing = new HashMap<>();
     private final Map<String, Boolean> reachesMatch = new HashMap<>();
+    private final Map<AbstractInsnNode, Boolean> unrolls = new IdentityHashMap<>();
     private final Set<String> resolving = new HashSet<>();
     private final Map<String, List<Value.Constructed>> constructions = new HashMap<>();
     private final Map<String, Summary> forwarders = new HashMap<>();
@@ -144,7 +145,8 @@ public final class CallScanner {
         List<Value> all = new ArrayList<>(lambda.captures());
         all.addAll(args);
         if (this.predicate.matches(lambda.implOwner(), lambda.implMethod(), lambda.implDescriptor())) {
-            this.emit(new CallMatch(lambda.implOwner(), lambda.implMethod(), lambda.implDescriptor(), all), all);
+            List<Value> checked = lambda.implStatic() || all.isEmpty() ? all : all.subList(1, all.size());
+            this.emit(new CallMatch(lambda.implOwner(), lambda.implMethod(), lambda.implDescriptor(), all), checked);
             return;
         }
 
@@ -243,19 +245,37 @@ public final class CallScanner {
             li += argTypes[i].getSize();
         }
 
-        this.walk(method.instructions.getFirst(), null, stack, locals, fieldsOut, 0);
+        this.walk(method.instructions.getFirst(), null, stack, locals, fieldsOut, LOOP_BUDGET);
     }
 
     private Value walk(AbstractInsnNode from, AbstractInsnNode to, Deque<Value> stack, Value[] locals,
-                       Map<String, Value> fieldsOut, int depth) {
+                       Map<String, Value> fieldsOut, int budget) {
+        Deque<Branch> branches = new ArrayDeque<>();
         for (AbstractInsnNode insn = from; insn != null && insn != to; insn = insn.getNext()) {
-            Loop loop = depth < LOOP_DEPTH ? loopAt(insn, locals) : null;
-            if (loop != null) {
+            if (insn instanceof LabelNode label) {
+                join(label, branches, stack);
+                continue;
+            }
+
+            if (insn instanceof JumpInsnNode jump && jump.getOpcode() != Opcodes.JSR && jumpsForward(jump)) {
+                if (jump.getOpcode() == Opcodes.GOTO) {
+                    fallthrough(jump, branches, stack);
+                } else {
+                    Value taken = Summarizer.condition(jump.getOpcode(), () -> safePop(stack));
+                    branches.push(new Branch(jump.label, stack.size(), taken));
+                }
+                continue;
+            }
+
+            // Nested loops share one budget, and only those that can register something spend it.
+            Loop loop = loopAt(insn, locals);
+            int trips = loop == null ? 0 : loop.to() - loop.from();
+            if (loop != null && trips <= budget && this.unrolls(loop)) {
                 for (int value = loop.from(); value < loop.to(); value++) {
                     if (loop.variable() < locals.length) {
                         locals[loop.variable()] = Value.literal(value);
                     }
-                    Value returned = this.walk(loop.body(), loop.increment(), stack, locals, fieldsOut, depth + 1);
+                    Value returned = this.walk(loop.body(), loop.increment(), stack, locals, fieldsOut, budget / trips);
                     if (returned != null) {
                         return returned;
                     }
@@ -278,6 +298,87 @@ public final class CallScanner {
         }
 
         return null;
+    }
+
+    static final class Branch {
+        private final LabelNode target;
+        private final int height;
+        private final Value taken;
+        private LabelNode join;
+        private List<Value> fallthrough;
+
+        Branch(LabelNode target, int height, Value taken) {
+            this.target = target;
+            this.height = height;
+            this.taken = taken;
+        }
+    }
+
+    private boolean unrolls(Loop loop) {
+        if (this.trace != null) {
+            return true;
+        }
+
+        return this.unrolls.computeIfAbsent(loop.body(), _ -> {
+            for (AbstractInsnNode insn = loop.body(); insn != null && insn != loop.increment(); insn = insn.getNext()) {
+                if (insn.getOpcode() == Opcodes.PUTSTATIC
+                        || insn instanceof InvokeDynamicInsnNode dynamic && !"java/lang/invoke/StringConcatFactory".equals(dynamic.bsm.getOwner())
+                        || insn instanceof MethodInsnNode call && this.registers(call)) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    private boolean registers(MethodInsnNode call) {
+        if (this.predicate.matches(call.owner, call.name, call.desc) || this.reachesMatch(call.owner, call.name, call.desc, FOLLOW_DEPTH)) {
+            return true;
+        }
+
+        boolean virtual = call.getOpcode() == Opcodes.INVOKEVIRTUAL || call.getOpcode() == Opcodes.INVOKEINTERFACE;
+        return virtual && this.scanning && this.isForwarder(call.owner, call.name, call.desc);
+    }
+
+    private static boolean jumpsForward(JumpInsnNode jump) {
+        for (AbstractInsnNode insn = jump.getNext(); insn != null; insn = insn.getNext()) {
+            if (insn == jump.label) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    static boolean fallthrough(JumpInsnNode jump, Deque<Branch> branches, Deque<Value> stack) {
+        Branch branch = branches.peek();
+        if (branch == null || branch.join != null || stack.size() < branch.height) {
+            return false;
+        }
+
+        branch.join = jump.label;
+        branch.fallthrough = popN(stack, stack.size() - branch.height);
+        return true;
+    }
+
+    static void join(LabelNode label, Deque<Branch> branches, Deque<Value> stack) {
+        while (!branches.isEmpty()) {
+            Branch branch = branches.peek();
+            if (branch.join == null && branch.target == label) {
+                branches.pop();
+            } else if (branch.join == label) {
+                branches.pop();
+                if (stack.size() - branch.height == branch.fallthrough.size()) {
+                    List<Value> jumped = popN(stack, branch.fallthrough.size());
+                    for (int i = 0; i < jumped.size(); i++) {
+                        Value otherwise = branch.fallthrough.get(i);
+                        stack.push(jumped.get(i).equals(otherwise) ? otherwise : new Value.Conditional(branch.taken, jumped.get(i), otherwise));
+                    }
+                }
+            } else {
+                return;
+            }
+        }
     }
 
     private record Loop(int variable, int from, int to, AbstractInsnNode body, AbstractInsnNode increment) {
@@ -331,7 +432,7 @@ public final class CallScanner {
         }
 
         int last = jump.getOpcode() == Opcodes.IF_ICMPGT ? limit + 1 : limit;
-        if (last <= first || last - first > LOOP_LIMIT) {
+        if (last <= first) {
             return null;
         }
         return new Loop(variable, first, last, test.getNext(), increment);
@@ -675,7 +776,7 @@ public final class CallScanner {
                 slot += argTypes[i].getSize();
             }
 
-            Value returned = this.walk(target.instructions.getFirst(), null, stack, locals, null, 0);
+            Value returned = this.walk(target.instructions.getFirst(), null, stack, locals, null, LOOP_BUDGET);
             return returned instanceof Value.Unknown unknown && "empty_return".equals(unknown.reason())
                     ? null
                     : returned;
