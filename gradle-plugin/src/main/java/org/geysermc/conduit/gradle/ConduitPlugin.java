@@ -5,7 +5,6 @@ import org.gradle.api.Project;
 import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.plugins.JavaPlugin;
 import org.gradle.api.plugins.JavaPluginExtension;
-import org.gradle.api.provider.Provider;
 import org.gradle.api.tasks.SourceSetContainer;
 import org.gradle.api.tasks.TaskProvider;
 import org.gradle.jvm.toolchain.JavaToolchainService;
@@ -48,9 +47,9 @@ public class ConduitPlugin implements Plugin<Project> {
         conduit.getOutputDirectory().convention(project.getLayout().getBuildDirectory().dir("generated/conduit"));
         conduit.getContextJars().from(context);
 
-        Provider<String> dependency = conduit.getVersion().map(version -> "dev.opencollab:conduit:" + version);
-        project.getDependencies().addProvider(generator.getName(), dependency);
-        project.getDependencies().addProvider(JavaPlugin.IMPLEMENTATION_CONFIGURATION_NAME, dependency);
+        conduit.getDependency().convention(conduit.getVersion().map(version -> "dev.opencollab:conduit:" + version));
+        project.getDependencies().addProvider(generator.getName(), conduit.getDependency());
+        project.getDependencies().addProvider(JavaPlugin.IMPLEMENTATION_CONFIGURATION_NAME, conduit.getDependency());
 
         JavaPluginExtension java = project.getExtensions().getByType(JavaPluginExtension.class);
         JavaToolchainService toolchains = project.getExtensions().getByType(JavaToolchainService.class);
