@@ -5,7 +5,9 @@ import org.geysermc.conduit.asm.ClassScanner;
 import org.geysermc.conduit.asm.ConduitClassLoader;
 import org.jetbrains.annotations.NotNull;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,9 +30,12 @@ import java.util.jar.JarFile;
  * ConduitContext context = ConduitContext.load(Path.of("mod.jar"));
  * context.addContextJar(Path.of("library.jar"));
  * }</pre>
+ *
+ * <p>Closing a context releases its jars and deletes the nested jars it extracted.
  */
-public class ConduitContext {
+public class ConduitContext implements AutoCloseable {
     private final ConduitClassLoader classLoader;
+    private final List<Path> extracted = new ArrayList<>();
 
     private ConduitContext() {
         this.classLoader = new ConduitClassLoader();
@@ -100,6 +105,7 @@ public class ConduitContext {
 
                 Path temp = Files.createTempFile("conduit-nested-", ".jar");
                 temp.toFile().deleteOnExit();
+                this.extracted.add(temp);
                 try (InputStream in = jar.getInputStream(entry)) {
                     Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
                 }
@@ -137,6 +143,28 @@ public class ConduitContext {
      */
     public ConduitClassLoader classLoader() {
         return this.classLoader;
+    }
+
+    /**
+     * Closes the class loader and deletes the nested jars extracted for this context.
+     * Classes already loaded stay usable, but no more can be loaded from it.
+     */
+    @Override
+    public void close() {
+        try {
+            this.classLoader.close();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to close the class loader", e);
+        }
+
+        for (Path jar : this.extracted) {
+            try {
+                Files.deleteIfExists(jar);
+            } catch (IOException ignored) {
+                // Still marked to be deleted on exit
+            }
+        }
+        this.extracted.clear();
     }
 
     /**
