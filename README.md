@@ -111,6 +111,14 @@ conduit {
 
 Generated sources are written to `build/generated/conduit` and added to the main source set.
 
+The plugin adds Conduit to `implementation`. To bundle it in your jar using something like Shadow, add `conduit.dependency` to the configuration you bundle from:
+
+```kotlin
+dependencies {
+    shadow(conduit.dependency)
+}
+```
+
 ## Adding as a Dependency
 
 ```kotlin

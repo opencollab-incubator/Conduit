@@ -49,6 +49,14 @@ public abstract class ConduitExtension {
     public abstract Property<String> getVersion();
 
     /**
+     * The Conduit runtime the generated conduits need. The plugin only adds it to {@code implementation},
+     * so a project that bundles its dependencies into its jar adds this to the configuration it bundles from.
+     *
+     * @return the Conduit dependency, from {@link #getVersion()}
+     */
+    public abstract Property<String> getDependency();
+
+    /**
      * The directory generated sources are written to and compiled from.
      *
      * @return where generated sources are written, by default {@code build/generated/conduit}
