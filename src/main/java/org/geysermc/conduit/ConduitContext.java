@@ -86,6 +86,19 @@ public class ConduitContext implements AutoCloseable {
      * @param innerPath the directory inside it
      */
     public void addNestedJars(@NotNull Path outerJar, @NotNull String innerPath) {
+        this.addNestedJars(outerJar, innerPath, false);
+    }
+
+    /**
+     * Adds every jar directly inside a directory of another jar, such as {@code META-INF/jars},
+     * either to scan or, like {@link #addContextJar}, only to read classes from. Nested
+     * directories are not searched.
+     *
+     * @param outerJar the jar containing the others
+     * @param innerPath the directory inside it
+     * @param context whether to only read classes from them, without scanning them
+     */
+    public void addNestedJars(@NotNull Path outerJar, @NotNull String innerPath, boolean context) {
         String prefix = innerPath.endsWith("/") ? innerPath : innerPath + "/";
         try (JarFile jar = new JarFile(outerJar.toFile())) {
             Enumeration<JarEntry> entries = jar.entries();
@@ -110,7 +123,7 @@ public class ConduitContext implements AutoCloseable {
                     Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
                 }
 
-                this.classLoader.addJar(temp.toUri().toURL());
+                this.classLoader.addJar(temp.toUri().toURL(), context);
             }
         } catch (Exception e) {
             throw new RuntimeException("Failed to extract nested jars from " + outerJar, e);
